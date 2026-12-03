@@ -1,0 +1,27 @@
+---
+- name: Pull RouteFlow Docker Images
+  hosts: azure
+  become: true
+
+  tasks:
+    - name: Pull application and monitoring images
+      ansible.builtin.command:
+        argv:
+          - docker
+          - pull
+          - "{{ item }}"
+      loop:
+        - dinuradilshanh/routeflow-frontend:latest
+        - dinuradilshanh/routeflow-backend:latest
+        - dinuradilshanh/routeflow-mongodb:latest
+        - prom/prometheus:v2.53.0
+        - grafana/grafana:10.4.5
+
+    - name: List downloaded images
+      ansible.builtin.command: docker images
+      register: images
+      changed_when: false
+
+    - name: Display images
+      ansible.builtin.debug:
+        var: images.stdout_lines

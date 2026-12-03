@@ -1,0 +1,80 @@
+---
+- name: Deploy RouteFlow on Azure
+  hosts: azure
+  become: true
+
+  tasks:
+    - name: Create deployment directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: '0755'
+      loop:
+        - /opt/routeflow
+        - /opt/routeflow/monitoring
+        - /opt/routeflow/monitoring/grafana
+        - /opt/routeflow/monitoring/grafana/provisioning
+
+    - name: Create cloud secrets
+      ansible.builtin.copy:
+        dest: /opt/routeflow/.env
+        mode: '0600'
+        force: false
+        content: |
+          JWT_SECRET={{ lookup('password', '/dev/null length=64 chars=ascii_letters,digits') }}
+          MONGO_ROOT_PASSWORD={{ lookup('password', '/dev/null length=40 chars=ascii_letters,digits') }}
+          MONGO_APP_PASSWORD={{ lookup('password', '/dev/null length=40 chars=ascii_letters,digits') }}
+          GRAFANA_ADMIN_PASSWORD={{ lookup('password', '/dev/null length=32 chars=ascii_letters,digits') }}
+      no_log: true
+
+    - name: Copy Docker Compose configuration
+      ansible.builtin.copy:
+        src: compose.cloud.json
+        dest: /opt/routeflow/compose.json
+        mode: '0644'
+
+    - name: Copy MongoDB initialization script
+      ansible.builtin.copy:
+        src: mongo-init.js
+        dest: /opt/routeflow/mongo-init.js
+        mode: '0644'
+
+    - name: Copy Prometheus configuration
+      ansible.builtin.copy:
+        src: ../Back-End/monitoring/prometheus.yml
+        dest: /opt/routeflow/monitoring/prometheus.yml
+        mode: '0644'
+
+    - name: Copy Grafana provisioning
+      ansible.builtin.copy:
+        src: ../Back-End/monitoring/grafana/provisioning/
+        dest: /opt/routeflow/monitoring/grafana/provisioning/
+        mode: '0644'
+        directory_mode: '0755'
+
+    - name: Validate Docker Compose
+      ansible.builtin.command:
+        cmd: docker compose -f compose.json config --quiet
+        chdir: /opt/routeflow
+      changed_when: false
+
+    - name: Deploy RouteFlow containers
+      ansible.builtin.command:
+        cmd: docker compose -f compose.json up -d --no-build --wait --wait-timeout 240
+        chdir: /opt/routeflow
+
+    - name: Check running containers
+      ansible.builtin.command:
+        cmd: docker compose -f compose.json ps
+        chdir: /opt/routeflow
+      register: containers
+      changed_when: false
+
+    - name: Display running containers
+      ansible.builtin.debug:
+        var: containers.stdout_lines
+
+    - name: Verify frontend
+      ansible.builtin.uri:
+        url: http://127.0.0.1
+        status_code: 200
