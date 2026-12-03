@@ -1,0 +1,164 @@
+pipeline {
+    agent {
+        label 'rootless-user-agent-30-12'
+    }
+
+    options {
+        disableConcurrentBuilds()
+        skipDefaultCheckout()
+        timestamps()
+    }
+
+    environment {
+        DOCKER_HOST = 'unix:///run/user/1001/docker.sock'
+
+        PROJECT_DIR = "${WORKSPACE}/source"
+
+        COMPOSE_PROJECT_NAME = 'routeflow-cloud-ci'
+
+        FRONTEND_IMAGE = 'dinuradilshanh/routeflow-frontend:latest'
+        BACKEND_IMAGE = 'dinuradilshanh/routeflow-backend:latest'
+
+        AZURE_IP = '20.24.83.248'
+    }
+
+    stages {
+        stage('Checkout GitHub') {
+    steps {
+        dir('source') {
+            git branch: 'main',
+                url: 'https://github.com/umarharees2003-ghb/Cloud-Based-Logistics-and-Delivery-Management-System-with-DevOps-Automation-Project.git'
+        }
+    }
+}
+        stage('Check Environment') {
+            steps {
+                sh '''
+                    whoami
+                    docker --version
+                    docker compose version
+                    ansible --version
+
+                    test -f "$PROJECT_DIR/docker-compose.yml"
+                    test -f "$PROJECT_DIR/ansible/deploy.yml"
+                '''
+            }
+        }
+
+        stage('Check Azure Connection') {
+            steps {
+                sshagent(credentials: ['azure-ssh-key']) {
+                    sh '''
+                        ssh -o BatchMode=yes \
+                            -o StrictHostKeyChecking=yes \
+                            azureuser@"$AZURE_IP" hostname
+                    '''
+                }
+            }
+        }
+
+        stage('Build Docker Images') {
+            steps {
+                dir(env.PROJECT_DIR) {
+                    sh '''
+                        docker compose config --quiet
+                        docker compose build frontend backend
+                    '''
+                }
+            }
+        }
+
+        stage('Tag Docker Images') {
+            steps {
+                sh '''
+                    docker tag \
+                    "${COMPOSE_PROJECT_NAME}-frontend:latest" \
+                    "$FRONTEND_IMAGE"
+
+                    docker tag \
+                    "${COMPOSE_PROJECT_NAME}-backend:latest" \
+                    "$BACKEND_IMAGE"
+                '''
+            }
+        }
+
+        stage('Push to Docker Hub') {
+            steps {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'DOCKER_HUB',
+                        usernameVariable: 'DH_USER',
+                        passwordVariable: 'DH_TOKEN'
+                    )
+                ]) {
+                    sh '''
+                        set +x
+
+                        export DOCKER_CONFIG=$(mktemp -d)
+                        trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+
+                        printf '%s' "$DH_TOKEN" |
+                        docker login -u "$DH_USER" --password-stdin
+
+                        docker push "$FRONTEND_IMAGE"
+                        docker push "$BACKEND_IMAGE"
+
+                        docker logout
+                    '''
+                }
+            }
+        }
+
+        stage('Deploy to Azure') {
+            steps {
+                sshagent(credentials: ['azure-ssh-key']) {
+                    dir("${env.PROJECT_DIR}/ansible") {
+                        sh '''
+                            INVENTORY=$(mktemp)
+
+                            trap 'rm -f "$INVENTORY"' EXIT
+
+                            printf '[azure]\\nrouteflow-vm ansible_host=%s ansible_user=azureuser\\n' \
+                                "$AZURE_IP" > "$INVENTORY"
+
+                            ansible azure -i "$INVENTORY" -m ping
+
+                            ansible-playbook \
+                                -i "$INVENTORY" pull-images.yml
+
+                            ansible-playbook \
+                                -i "$INVENTORY" deploy.yml
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('Verify Cloud Deployment') {
+            steps {
+                sh '''
+                    curl --fail --silent --show-error \
+                        --retry 5 --max-time 15 \
+                        "http://$AZURE_IP/" \
+                        -o /dev/null
+
+                    echo "RouteFlow Cloud Website is Online"
+                '''
+            }
+        }
+    }
+
+    post {
+        success {
+            echo 'SUCCESS: RouteFlow Cloud Deployment Completed'
+        }
+
+        failure {
+            echo 'FAILED: Check Jenkins Console Output'
+        }
+
+        always {
+            echo 'RouteFlow Cloud CI/CD Pipeline Finished'
+        }
+    }
+}
